@@ -1,4 +1,4 @@
-//! Original weather glyphs as declarative shape groups (docs/shapes.md): each `weather_icon`
+//! Original weather glyphs as declarative shape groups (docs/shapes.md): each `weather_icon_fn`
 //! flattens its shapes into one canvas leaf with no bundled assets, so they render identically on
 //! every backend and scale cleanly. Geometry is authored in fractional [0,1] coordinates of the
 //! square via `.at`; stroke widths are points derived from the known `size`.
@@ -59,9 +59,9 @@ const SNOW: Color = Color::hex(0xFFFFFF);
 const BOLT: Color = Color::hex(0xFFD24A);
 const FOGLINE: Color = Color::hex(0xE3E9F0);
 
-/// A weather glyph as a square shape group: one canvas leaf sized to `size`.
-pub fn weather_icon(glyph: Glyph, size: f64) -> impl Piece {
-    shape_group(glyph_shapes(glyph, size)).frame(size, size)
+/// A weather glyph that follows a reactive forecast without replacing its canvas.
+pub fn weather_icon_fn(glyph: impl Fn() -> Glyph + 'static, size: f64) -> impl Piece {
+    shape_group_fn(move |_| glyph_shapes(glyph(), size)).frame(size, size)
 }
 
 /// The glyph's shapes, in draw order.

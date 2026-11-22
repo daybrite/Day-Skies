@@ -106,3 +106,9 @@ widget_high = 最高
 widget_low = 最低
 widget_updated = 更新于
 widget_unavailable = 天气预报不可用
+
+weather_refreshing = 正在刷新…
+weather_refresh_failed = 刷新失败，正在显示之前的天气预报。
+weather_percent = { $value }%
+weather_wind = { $value } 千米/小时
+weather_pressure = { $value } 百帕

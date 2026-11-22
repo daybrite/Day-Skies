@@ -4,12 +4,11 @@
 //! on desktop and a push-list on mobile with no branching here.
 
 use crate::cities::City;
-use crate::icons::{Glyph, weather_icon};
+use crate::icons::{Glyph, weather_icon_fn};
 use crate::res;
 use crate::settings;
 use crate::weather::{DataSource, DayName, Family, Weather};
 use day::prelude::*;
-use day::reactive::Load;
 
 /// Map the condition family to its generated localization constant (compile-checked keys).
 fn condition_label(f: Family) -> LocalizedText {
@@ -66,34 +65,49 @@ pub fn sky(family: crate::weather::Family, is_day: bool) -> LinearGradient {
     LinearGradient::vertical(Color::hex(top), Color::hex(horizon))
 }
 
-/// The whole page for one place, driven by its reactive `Load<Weather>` signal (docs/async.md).
-pub fn weather_page(place: City, state: Signal<Load<Weather>>) -> impl Piece {
-    let content = column((load(state, move |w| loaded_view(&place, &w.get()))
+/// A forecast stays mounted during refresh; every reading follows its async data.
+pub fn weather_page(place: City, state: crate::Forecast) -> impl Piece {
+    let content = column((
+        load(state, move |loaded| {
+            let weather = Memo::new(move || loaded.get());
+            loaded_view(&place, weather)
+        })
         .loading(loading_view)
-        .failed(|e| failed_view(e.to_string())),))
+        .failed(|e| failed_view(e.to_string())),
+        when(
+            move || state.refreshing(),
+            || {
+                label(res::str::weather_refreshing())
+                    .color(TEXT2)
+                    .id(day::id!(refreshing))
+            },
+        ),
+        when(
+            move || state.has_value() && state.with_error(|e| e.is_some()),
+            || {
+                label(res::str::weather_refresh_failed())
+                    .color(TEXT2)
+                    .id(day::id!(refresh_failed))
+            },
+        ),
+    ))
     .align(HAlign::Center)
     .padding(Space::L);
-
-    // The sky gradient is a canvas-backed shape layered behind the transparent scroll, so the
-    // backdrop stays fixed while the forecast scrolls over it.
-    let backdrop = rectangle()
-        .fill_linear(move || match state.get() {
-            Load::Ready(w) => sky(w.family, w.is_day),
-            _ => LinearGradient::vertical(Color::hex(0x22304a), Color::hex(0x44546e)),
+    let sky_fill = move || {
+        state.with_value(|w| {
+            w.map_or_else(
+                || LinearGradient::vertical(Color::hex(0x22304a), Color::hex(0x44546e)),
+                |w| sky(w.family, w.is_day),
+            )
         })
-        .grow(Dimension::Both);
-    // On immersive backends (android edge-to-edge) the page runs under the status bar and
-    // floating nav bar: the backdrop fills that space while the scrolled content starts below
-    // it. `safe_area()` is zero everywhere else, so this pads nothing on the other targets.
-    let inset = day::safe_area();
-    zstack((
-        backdrop,
-        scroll(content.padding(Insets::top(inset.top))).grow(Dimension::Both),
-    ))
-    .grow(Dimension::Both)
+    };
+    scroll(content.padding(move || Insets::top(day::safe_area().top)))
+        .grow(Dimension::Both)
+        .background(sky_fill)
+        .grow(Dimension::Both)
 }
 
-fn loaded_view(place: &City, w: &Weather) -> impl Piece + use<> {
+fn loaded_view(place: &City, w: Memo<Weather>) -> impl Piece + use<> {
     column((
         hero(place, w),
         hourly_strip(w),
@@ -106,38 +120,33 @@ fn loaded_view(place: &City, w: &Weather) -> impl Piece + use<> {
     .grow(Dimension::Width)
 }
 
-fn hero(place: &City, w: &Weather) -> impl Piece + use<> {
-    let glyph = Glyph::of(w.family, w.is_day);
+fn hero(place: &City, w: Memo<Weather>) -> impl Piece + use<> {
     column((
         label(crate::cities::title(place))
             .font(Font::Title)
             .color(TEXT)
             .id(day::id!(hero_city)),
-        weather_icon(glyph, 104.0),
-        {
-            let t = w.temp;
-            label(move || settings::temp(t))
-                .font(Font::System(80.0))
-                .color(TEXT)
-                .id(day::id!(hero_temp))
-        },
-        label(condition_label(w.family))
+        weather_icon_fn(move || w.with(|w| Glyph::of(w.family, w.is_day)), 104.0),
+        label(move || w.with(|w| settings::temp(w.temp)))
+            .font(Font::System(80.0))
+            .color(TEXT)
+            .id(day::id!(hero_temp)),
+        label(move || w.with(|w| condition_label(w.family).format()))
             .font(Font::Title3)
             .color(TEXT)
             .id(day::id!(hero_condition)),
-        {
-            let (h, l) = (w.high, w.low);
-            label(move || {
+        label(move || {
+            w.with(|w| {
                 res::str::weather_hilo(res::str::WeatherHilo {
-                    high: settings::temp_value(h),
-                    low: settings::temp_value(l),
+                    high: settings::temp_value(w.high),
+                    low: settings::temp_value(w.low),
                 })
                 .format()
             })
-            .font(Font::Headline)
-            .color(TEXT)
-            .id(day::id!(hero_hilo))
-        },
+        })
+        .font(Font::Headline)
+        .color(TEXT)
+        .id(day::id!(hero_hilo)),
     ))
     .spacing(6.0)
     .align(HAlign::Center)
@@ -148,36 +157,49 @@ fn section_header(text: LocalizedText) -> impl Piece {
     label(text).font(Font::Caption).color(TEXT2)
 }
 
-fn hourly_strip(w: &Weather) -> impl Piece + use<> {
-    let cells: Vec<_> = w
-        .hourly
-        .iter()
-        .take(8)
-        .map(|h| {
-            let head = match &h.hour_label {
-                None => label(res::str::weather_now()),
-                Some(hh) => label(hh.clone()),
-            }
-            .font(Font::Caption)
-            .color(TEXT);
-            let t = h.temp;
+fn hourly_strip(w: Memo<Weather>) -> impl Piece {
+    let cells = each(
+        items(
+            move || {
+                w.with(|w| {
+                    w.hourly
+                        .iter()
+                        .take(8)
+                        .cloned()
+                        .enumerate()
+                        .collect::<Vec<_>>()
+                })
+            },
+            |(index, _)| *index,
+        ),
+        |slot| {
             column((
-                head,
-                weather_icon(Glyph::of(h.family, h.is_day), 30.0),
-                label(move || settings::temp(t))
+                label(move || {
+                    slot.with(|(_, h)| {
+                        h.hour_label
+                            .clone()
+                            .unwrap_or_else(|| res::str::weather_now().format())
+                    })
+                })
+                .font(Font::Caption)
+                .color(TEXT),
+                weather_icon_fn(
+                    move || slot.with(|(_, h)| Glyph::of(h.family, h.is_day)),
+                    30.0,
+                ),
+                label(move || slot.with(|(_, h)| settings::temp(h.temp)))
                     .font(Font::Subheadline)
                     .color(TEXT),
             ))
             .spacing(6.0)
             .align(HAlign::Center)
             .grow(Dimension::Width)
-        })
-        .collect();
-
+        },
+    );
     card(
         column((
             section_header(res::str::weather_hourly()),
-            row(cells).spacing(2.0),
+            row((cells,)).spacing(2.0),
         ))
         .spacing(10.0)
         .align(HAlign::Leading),
@@ -185,50 +207,56 @@ fn hourly_strip(w: &Weather) -> impl Piece + use<> {
     .id(day::id!(hourly))
 }
 
-fn ten_day(w: &Weather) -> impl Piece + use<> {
-    let wmin = w.daily.iter().map(|d| d.low).fold(f64::MAX, f64::min);
-    let wmax = w.daily.iter().map(|d| d.high).fold(f64::MIN, f64::max);
-
-    // One grid row per day (docs/grid.md): the day, icon, precip, and temperature columns size
-    // to their widest cell, and the range bar's `grow_w` makes its column take the leftover
-    // width, so no width is hand-tuned; an empty cell keeps the precip column aligned on dry
-    // days.
-    let rows: Vec<_> = w
-        .daily
-        .iter()
-        .map(|d| {
-            let precip = (d.precip > 0).then(|| {
-                label(format!("{}%", d.precip))
-                    .font(Font::Caption)
-                    .color(PRECIP)
-            });
+fn ten_day(w: Memo<Weather>) -> impl Piece {
+    let rows = each(
+        items(
+            move || w.with(|w| w.daily.iter().cloned().enumerate().collect::<Vec<_>>()),
+            |(index, _)| *index,
+        ),
+        move |slot| {
             grid_row((
-                label(day_label(d.name)).font(Font::Body).color(TEXT),
-                weather_icon(Glyph::of(d.family, true), 26.0),
-                precip,
-                {
-                    let l = d.low;
-                    label(move || settings::temp(l))
-                        .font(Font::Body)
-                        .color(TEXT2)
-                        .grid_align(Alignment::Trailing)
-                },
-                range_bar(d.low, d.high, wmin, wmax),
-                {
-                    let h = d.high;
-                    label(move || settings::temp(h))
-                        .font(Font::Body)
-                        .color(TEXT)
-                        .grid_align(Alignment::Trailing)
-                },
+                label(move || slot.with(|(_, d)| day_label(d.name).format()))
+                    .font(Font::Body)
+                    .color(TEXT),
+                weather_icon_fn(move || slot.with(|(_, d)| Glyph::of(d.family, true)), 26.0),
+                label(move || {
+                    slot.with(|(_, d)| {
+                        if d.precip > 0 {
+                            res::str::weather_percent(d.precip).format()
+                        } else {
+                            String::new()
+                        }
+                    })
+                })
+                .font(Font::Caption)
+                .color(PRECIP),
+                label(move || slot.with(|(_, d)| settings::temp(d.low)))
+                    .font(Font::Body)
+                    .color(TEXT2)
+                    .grid_align(Alignment::Trailing),
+                range_bar(move || {
+                    slot.with(|(_, d)| {
+                        w.with(|w| {
+                            (
+                                d.low,
+                                d.high,
+                                w.daily.iter().map(|d| d.low).fold(f64::MAX, f64::min),
+                                w.daily.iter().map(|d| d.high).fold(f64::MIN, f64::max),
+                            )
+                        })
+                    })
+                }),
+                label(move || slot.with(|(_, d)| settings::temp(d.high)))
+                    .font(Font::Body)
+                    .color(TEXT)
+                    .grid_align(Alignment::Trailing),
             ))
-        })
-        .collect();
-
+        },
+    );
     card(
         column((
             section_header(res::str::weather_10day()),
-            grid(rows)
+            grid((rows,))
                 .column_spacing(Space::S)
                 .row_spacing(Space::M)
                 .align(Alignment::Leading)
@@ -243,8 +271,9 @@ fn ten_day(w: &Weather) -> impl Piece + use<> {
 /// A temperature range bar: a faint full-width track with a warm-to-cool segment for this day's
 /// low→high mapped into the whole week's range (like Apple's forecast bars). A size-aware shape
 /// group: the segment positions derive from the laid-out width, in one canvas leaf.
-fn range_bar(low: f64, high: f64, wmin: f64, wmax: f64) -> impl Piece {
+fn range_bar(values: impl Fn() -> (f64, f64, f64, f64) + 'static) -> impl Piece {
     shape_group_fn(move |size| {
+        let (low, high, wmin, wmax) = values();
         if size.width <= 0.0 || size.height <= 0.0 {
             return Vec::new();
         }
@@ -254,46 +283,49 @@ fn range_bar(low: f64, high: f64, wmin: f64, wmax: f64) -> impl Piece {
         let x0 = ((low - wmin) / span).clamp(0.0, 1.0);
         let x1 = ((high - wmin) / span).clamp(0.0, 1.0);
         let w = (x1 - x0).max(6.0 / size.width);
-        // Cooler at the low end, warmer at the high end: approximate with a two-stop split.
-        let mid = x0 + w / 2.0;
         vec![
             rounded_rectangle(3.0)
                 .fill(Color::rgba(1.0, 1.0, 1.0, 0.22))
                 .at(0.0, y, 1.0, h),
+            // Cooler at the low end, warmer at the high end.
             rounded_rectangle(3.0)
-                .fill(RANGE_COOL)
-                .at(x0, y, mid - x0, h),
-            rounded_rectangle(3.0)
-                .fill(RANGE_WARM)
-                .at(mid, y, x0 + w - mid, h),
+                .fill(LinearGradient::horizontal(RANGE_COOL, RANGE_WARM))
+                .at(x0, y, w, h),
         ]
     })
     .height(22.0)
     .grow(Dimension::Width)
 }
 
-fn detail_grid(w: &Weather) -> impl Piece + use<> {
-    let feels_c = w.feels_like;
-    let humidity = format!("{}%", w.humidity);
-    let wind = format!("{} km/h", w.wind_kmh.round() as i64);
-    let uv = format!("{}", w.uv.round() as i64);
-    let pressure = format!("{} hPa", w.pressure.round() as i64);
-    // A real 2-column grid (docs/grid.md): every card grows, so both columns split the width
-    // evenly, and the pressure card (a bare child outside any row) spans the full grid.
+fn detail_grid(w: Memo<Weather>) -> impl Piece {
     grid((
         grid_row((
-            detail_card(res::str::detail_feels(), move || settings::temp(feels_c)),
-            detail_card(res::str::detail_humidity(), humidity),
+            detail_card(res::str::detail_feels(), move || {
+                w.with(|w| settings::temp(w.feels_like))
+            }),
+            detail_card(res::str::detail_humidity(), move || {
+                w.with(|w| res::str::weather_percent(w.humidity).format())
+            }),
         )),
         grid_row((
-            detail_card(res::str::detail_wind(), wind),
-            detail_card(res::str::detail_uv(), uv),
+            detail_card(res::str::detail_wind(), move || {
+                w.with(|w| res::str::weather_wind(w.wind_kmh.round() as i64).format())
+            }),
+            detail_card(res::str::detail_uv(), move || {
+                w.with(|w| format!("{}", w.uv.round() as i64))
+            }),
         )),
         grid_row((
-            detail_card(res::str::detail_sunrise(), w.sunrise.clone()),
-            detail_card(res::str::detail_sunset(), w.sunset.clone()),
+            detail_card(res::str::detail_sunrise(), move || {
+                w.with(|w| w.sunrise.clone())
+            }),
+            detail_card(res::str::detail_sunset(), move || {
+                w.with(|w| w.sunset.clone())
+            }),
         )),
-        detail_card(res::str::detail_pressure(), pressure),
+        detail_card(res::str::detail_pressure(), move || {
+            w.with(|w| res::str::weather_pressure(w.pressure.round() as i64).format())
+        }),
     ))
     .spacing(Space::M)
     .align(Alignment::TopLeading)
@@ -311,14 +343,17 @@ fn detail_card<M>(title: LocalizedText, value: impl IntoText<M>) -> impl Piece {
     )
 }
 
-fn footer(w: &Weather) -> impl Piece + use<> {
+fn footer(w: Memo<Weather>) -> impl Piece {
     column((
-        (w.source == DataSource::Mock).then(|| {
-            label(res::str::data_mock())
-                .font(Font::Caption2)
-                .color(TEXT2)
-                .id(day::id!(data_source))
-        }),
+        when(
+            move || w.with(|w| w.source == DataSource::Mock),
+            || {
+                label(res::str::data_mock())
+                    .font(Font::Caption2)
+                    .color(TEXT2)
+                    .id(day::id!(data_source))
+            },
+        ),
         label(res::str::data_attribution())
             .font(Font::Caption2)
             .color(TEXT2),

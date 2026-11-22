@@ -32,16 +32,41 @@ pub mod res {
     include!(concat!(env!("OUT_DIR"), "/day_resources.rs"));
 }
 
-/// Per-city weather resources (docs/async.md), memoized by place id so navigating between
+/// Per-city forecasts (docs/async.md), memoized by place id so navigating between
 /// cities (which rebuilds the detail pane) reuses the same loaded data.
 ///
 /// App-wide (docs/state.md), not per-window: it is a fetch cache over shared data, and two
 /// windows showing the same city should read one load rather than each starting its own.
 #[derive(Clone)]
-struct Forecasts(Rc<RefCell<Vec<(String, Forecast)>>>);
+struct Forecasts(Rc<RefCell<ForecastCache>>);
+
+type ForecastCache = Vec<(String, Rc<ForecastEntry>)>;
 
 /// One city's loaded (or loading) weather.
-type Forecast = day::reactive::Resource<Weather>;
+type Forecast = AsyncData<Weather, weather::WeatherError>;
+
+/// Cache ownership and view leases keep open windows valid after cache eviction.
+struct ForecastEntry {
+    data: Forecast,
+    scope: Scope,
+    readers: RefCell<Vec<Scope>>,
+}
+impl ForecastEntry {
+    fn handle(self: &Rc<Self>) -> Forecast {
+        let reader = Scope::current();
+        if reader != Scope::root() && !self.readers.borrow().contains(&reader) {
+            self.readers.borrow_mut().push(reader);
+            let entry = self.clone();
+            reader.on_cleanup(move || entry.readers.borrow_mut().retain(|scope| *scope != reader));
+        }
+        self.data
+    }
+}
+impl Drop for ForecastEntry {
+    fn drop(&mut self) {
+        self.scope.dispose();
+    }
+}
 
 impl Ambient for Forecasts {
     fn create() -> Self {
@@ -49,41 +74,62 @@ impl Ambient for Forecasts {
     }
 }
 
-/// Get (creating on first call) the weather resource for a city. The resource TRACKS the
+/// Get (creating on first call) the forecast for a city. Its source tracks the
 /// forecast host (`settings::host()`), so a server typed into Settings refetches by itself;
 /// mock data resolves synchronously inside the fetcher; the live path awaits the platform fetch
-/// through `fetch_future` (docs/http.md); cancellation and latest-wins ride the Resource.
-fn resource_for(city: &City) -> Forecast {
+/// through `fetch_future` (docs/http.md); cancellation and latest-wins ride AsyncData.
+fn data_for(city: &City) -> Forecast {
     let cache = Forecasts::app().0;
-    if let Some((_, r)) = cache.borrow().iter().find(|(id, _)| *id == city.id) {
-        return *r;
+    if let Some((_, entry)) = cache.borrow().iter().find(|(id, _)| *id == city.id) {
+        return entry.handle();
     }
-    // Root scope, not the calling page's build scope: the resource must outlive the detail
-    // pane that first touched it (a page-scoped resource would be disposed on navigation and
+    // App-owned child scope: the forecast must outlive the detail
+    // pane that first touched it (page-scoped data would be disposed on navigation and
     // the memoized handle would go dead).
     let fetch_city = city.clone();
-    let r = day::reactive::Scope::root().enter(|| {
-        day::reactive::Resource::new(settings::host, move |host| {
+    let scope = Scope::root().create_child();
+    let r = scope.enter(|| {
+        AsyncData::new(settings::host, move |host| {
             weather::load(fetch_city.clone(), host)
         })
     });
-    cache.borrow_mut().push((city.id.clone(), r));
-    r
+    let entry = Rc::new(ForecastEntry {
+        data: r,
+        scope,
+        readers: RefCell::new(Vec::new()),
+    });
+    let data = entry.handle();
+    cache.borrow_mut().push((city.id.clone(), entry));
+    data
 }
 
 /// Refetch every city (the Refresh row in Settings ▸ Weather). A changed host already
-/// refetched through the resources' tracked read; Refresh re-checks against the same host.
+/// refetched through the forecasts' tracked read; Refresh re-checks against the same host.
 pub(crate) fn reload_all() {
-    for (_, r) in Forecasts::app().0.borrow().iter() {
-        r.refetch();
-    }
+    let data: Vec<_> = Forecasts::app()
+        .0
+        .borrow()
+        .iter()
+        .map(|(_, entry)| entry.data)
+        .collect();
+    batch(|| {
+        for data in data {
+            data.refetch();
+        }
+    });
 }
 
-/// Forget a city's memoized resource: removal, or an edit that may have moved its coordinates
-/// (the next view rebuilds it fresh). The dropped resource's nodes stay in the root scope until
-/// exit; that leak is bounded by the user's edit count.
+/// Evict a forecast. Its scope ends after the last mounted reader releases its lease.
 pub(crate) fn drop_state(id: &str) {
-    Forecasts::app().0.borrow_mut().retain(|(k, _)| k != id);
+    let cache = Forecasts::app().0;
+    let removed = {
+        let mut entries = cache.borrow_mut();
+        entries
+            .iter()
+            .position(|(key, _)| key == id)
+            .map(|i| entries.remove(i))
+    };
+    drop(removed);
 }
 
 /// Everything one window owns (docs/state.md): which city it is showing. `Copy`, because a
@@ -110,7 +156,7 @@ impl Ambient for Scene {
 }
 
 fn city_page(city: City) -> impl Piece {
-    let state = resource_for(&city).signal();
+    let state = data_for(&city);
     let id = city.id.clone();
     let title = city.name.clone();
     // Desktop (docs/windows.md): right-click ▸ Open in New Window: a per-city Normal
@@ -155,9 +201,9 @@ pub fn root() -> impl Piece {
     // is also the sidebar's Settings section on every platform (`window_shell`).
     let prefs = settings::install();
 
-    // Create every stored city's resource in the (permanent) root scope and start loading now.
+    // Populate the app-owned forecast cache and start loading every stored city now.
     for city in cities::cities().get_untracked() {
-        let _ = resource_for(&city);
+        let _ = data_for(&city);
     }
     widget::install();
     // File ▸ New Window (docs/windows.md): the same shell again, which is exactly why the
@@ -213,4 +259,38 @@ fn sidebar_header() -> impl Piece {
     .spacing(2.0)
     .align(HAlign::Leading)
     .padding(Space::M)
+}
+
+#[cfg(test)]
+mod async_cache_tests {
+    use super::*;
+    use day::reactive::{AsyncData, LoadState, Scope};
+
+    #[test]
+    fn evicting_a_cache_entry_keeps_open_readers_alive_until_their_scope_ends() {
+        let scope = Scope::root().create_child();
+        let data = scope.enter(|| {
+            AsyncData::optional(
+                || None::<()>,
+                |()| std::future::pending::<Result<Weather, weather::WeatherError>>(),
+            )
+        });
+        let entry = Rc::new(ForecastEntry {
+            data,
+            scope,
+            readers: RefCell::new(Vec::new()),
+        });
+        let weak = Rc::downgrade(&entry);
+        let reader = Scope::root().create_child();
+        let handle = reader.enter(|| entry.handle());
+        // Repeated lookups in one reader scope retain just one lease.
+        reader.enter(|| entry.handle());
+        assert_eq!(entry.readers.borrow().len(), 1);
+        drop(entry);
+        assert!(scope.is_alive());
+        assert!(matches!(handle.state(), LoadState::Idle));
+        reader.dispose();
+        assert!(weak.upgrade().is_none());
+        assert!(!scope.is_alive());
+    }
 }

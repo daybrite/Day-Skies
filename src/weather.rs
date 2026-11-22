@@ -28,7 +28,7 @@ pub enum DataSource {
     Mock,
 }
 
-/// A fetch/parse failure, displayable (`Error + Send + Sync` so it rides `Load::Failed`).
+/// A fetch/parse failure, displayable (`typed error carried by `LoadState::Failed`).
 #[derive(Debug)]
 pub struct WeatherError(pub String);
 
@@ -41,7 +41,7 @@ impl std::fmt::Display for WeatherError {
 impl std::error::Error for WeatherError {}
 
 /// The processed model the UI renders: unit-agnostic values in °C / km/h / hPa.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Weather {
     /// Fetch time, preserved when preferences change or a refresh fails.
     pub updated_at: u64,
@@ -62,7 +62,7 @@ pub struct Weather {
     pub daily: Vec<Day>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hour {
     /// `None` = the current hour (rendered as the localized "Now").
     pub hour_label: Option<String>,
@@ -71,7 +71,7 @@ pub struct Hour {
     pub is_day: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Day {
     pub name: DayName,
     pub low: f64,
@@ -82,7 +82,7 @@ pub struct Day {
 
 /// A day's row label: today, or a weekday (`0` = Sunday … `6` = Saturday). The UI maps this to a
 /// generated localization constant (`res::str::weather_today()` / `res::str::day_mon()` …).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DayName {
     Today,
     Weekday(u8),
@@ -226,7 +226,7 @@ fn weekday_index_offset(y: i64, m: i64, d: i64, offset: i64) -> u8 {
 // Live fetch + shared processing.
 // ---------------------------------------------------------------------------
 
-/// Resolve a place to a full `Weather`. Mock data resolves synchronously (the Resource
+/// Resolve a place to a full `Weather`. Mock data resolves synchronously (the AsyncData
 /// eager-poll case); the live path awaits the platform fetch and parses on the UI thread; an
 /// Open-Meteo payload is tens of KB, so the parse cost there is negligible.
 pub async fn load(place: City, host: String) -> Result<Weather, WeatherError> {
@@ -374,7 +374,7 @@ mod net {
     use std::time::Duration;
 
     /// HTTPS GET + parse via the platform HTTP stack, await-style: `fetch_future` starts the
-    /// request immediately and its drop (a superseded or disposed Resource fetch) cancels it
+    /// request immediately and its drop (a superseded or disposed AsyncData fetch) cancels it
     /// where the platform can (docs/http.md's cancel matrix).
     pub async fn fetch(place: City, host: String) -> Result<Weather, String> {
         let url = forecast_url(&place, &host);

@@ -112,3 +112,9 @@ widget_high = العظمى
 widget_low = الصغرى
 widget_updated = آخر تحديث
 widget_unavailable = التوقعات غير متاحة
+
+weather_refreshing = جارٍ التحديث…
+weather_refresh_failed = تعذّر التحديث. تُعرض التوقعات السابقة.
+weather_percent = { $value }٪
+weather_wind = { $value } كم/س
+weather_pressure = { $value } هكتوباسكال

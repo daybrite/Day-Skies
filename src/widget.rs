@@ -1,6 +1,6 @@
 //! Versioned, atomic hand-off to the iOS widget. The app owns settings.json; the
 //! extension owns its separate forecast cache, so their writes cannot race.
-use crate::{cities, resource_for, settings, weather};
+use crate::{cities, data_for, settings, weather};
 use serde_json::{Value, json};
 
 fn forecast(w: &weather::Weather) -> Value {
@@ -25,10 +25,7 @@ pub fn install() {
         let entries: Vec<_> = cities
             .iter()
             .map(|city| {
-                let weather = match resource_for(city).signal().get() {
-                    day::reactive::Load::Ready(w) => Some(forecast(&w)),
-                    _ => None,
-                };
+                let weather = data_for(city).with_value(|w| w.map(forecast));
                 json!({"id": city.id, "name": cities::title(city).format(),
                 "latitude": city.latitude, "longitude": city.longitude, "weather": weather})
             })

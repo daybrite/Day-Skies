@@ -112,3 +112,9 @@ widget_high = High
 widget_low = Low
 widget_updated = Updated
 widget_unavailable = Forecast unavailable
+
+weather_refreshing = Refreshing…
+weather_refresh_failed = Refresh failed. Showing the previous forecast.
+weather_percent = { $value }%
+weather_wind = { $value } km/h
+weather_pressure = { $value } hPa

@@ -109,3 +109,9 @@ widget_high = Maximum
 widget_low = Minimum
 widget_updated = Mise à jour
 widget_unavailable = Prévisions indisponibles
+
+weather_refreshing = Actualisation…
+weather_refresh_failed = Échec de l’actualisation. Les prévisions précédentes restent affichées.
+weather_percent = { $value } %
+weather_wind = { $value } km/h
+weather_pressure = { $value } hPa
