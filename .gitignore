@@ -1,7 +1,8 @@
 # Rust + day build outputs (day's per-target cargo dirs, dist, screenshots live under build/)
 target/
 build/
-Cargo.lock
+# A clean sample build resolves the latest compatible crates.
+/Cargo.lock
 
 # Machine-local cargo overrides (the [patch] to a local day checkout)
 /.cargo/
