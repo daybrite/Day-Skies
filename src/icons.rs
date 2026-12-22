@@ -3,8 +3,10 @@
 //! every backend and scale cleanly. Geometry is authored in fractional [0,1] coordinates of the
 //! square via `.at`; stroke widths are points derived from the known `size`.
 
+use crate::res;
 use crate::weather::Family;
 use day::prelude::*;
+use std::rc::Rc;
 
 /// Which glyph to draw. Derived from a `Family` plus day/night for clear & partly-cloudy skies.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,9 +61,38 @@ const SNOW: Color = Color::hex(0xFFFFFF);
 const BOLT: Color = Color::hex(0xFFD24A);
 const FOGLINE: Color = Color::hex(0xE3E9F0);
 
-/// A weather glyph that follows a reactive forecast without replacing its canvas.
+impl Glyph {
+    /// The condition the glyph shows, as the screen reader speaks it.
+    fn label(self) -> LocalizedText {
+        match self {
+            Glyph::Sun | Glyph::Moon => res::str::cond_clear(),
+            Glyph::PartlyDay | Glyph::PartlyNight => res::str::cond_partly_cloudy(),
+            Glyph::Cloud => res::str::cond_cloudy(),
+            Glyph::Fog => res::str::cond_fog(),
+            Glyph::Drizzle => res::str::cond_drizzle(),
+            Glyph::Rain => res::str::cond_rain(),
+            Glyph::Snow => res::str::cond_snow(),
+            Glyph::Thunder => res::str::cond_thunder(),
+        }
+    }
+}
+
+/// A weather glyph that follows a reactive forecast without replacing its canvas. The screen
+/// reader speaks its condition.
 pub fn weather_icon_fn(glyph: impl Fn() -> Glyph + 'static, size: f64) -> impl Piece {
-    shape_group_fn(move |_| glyph_shapes(glyph(), size)).frame(size, size)
+    let glyph = Rc::new(glyph);
+    let spoken = glyph.clone();
+    shape_group_fn(move |_| glyph_shapes(glyph(), size))
+        .a11y(move |a| a.role(Role::Image).label(move || spoken().label().format()))
+        .frame(size, size)
+}
+
+/// A weather glyph beside a label that already names the condition: hidden from the screen
+/// reader so the condition is not read twice.
+pub fn weather_icon_decorative_fn(glyph: impl Fn() -> Glyph + 'static, size: f64) -> impl Piece {
+    shape_group_fn(move |_| glyph_shapes(glyph(), size))
+        .a11y(|a| a.decorative())
+        .frame(size, size)
 }
 
 /// The glyph's shapes, in draw order.

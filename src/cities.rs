@@ -319,11 +319,22 @@ pub fn editor() -> impl Piece {
                         editing.set(Some(c.id));
                         status.set(Status::Idle);
                     })
+                    // Every row has an Edit and a Remove: name the city each one acts on.
+                    .a11y(move |a| {
+                        a.label(move || {
+                            res::str::cities_edit_city(title(&slot.get()).format()).format()
+                        })
+                    })
                     .id_of(move || day::id!(city_edit, slot.field(|c| c.id.clone()))),
                 button(res::str::cities_remove())
                     .action(move || {
                         remove(&slot.key());
                         status.set(Status::Removed);
+                    })
+                    .a11y(move |a| {
+                        a.label(move || {
+                            res::str::cities_remove_city(title(&slot.get()).format()).format()
+                        })
                     })
                     .id_of(move || day::id!(city_remove, slot.field(|c| c.id.clone()))),
             ))

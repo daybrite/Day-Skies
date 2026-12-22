@@ -4,7 +4,7 @@
 //! on desktop and a push-list on mobile with no branching here.
 
 use crate::cities::City;
-use crate::icons::{Glyph, weather_icon_fn};
+use crate::icons::{Glyph, weather_icon_decorative_fn, weather_icon_fn};
 use crate::res;
 use crate::settings;
 use crate::weather::{DataSource, DayName, Family, Weather};
@@ -125,8 +125,10 @@ fn hero(place: &City, w: Memo<Weather>) -> impl Piece + use<> {
         label(crate::cities::title(place))
             .font(Font::Title)
             .color(TEXT)
+            .a11y(|a| a.role(Role::Heading(1)))
             .id(day::id!(hero_city)),
-        weather_icon_fn(move || w.with(|w| Glyph::of(w.family, w.is_day)), 104.0),
+        // The condition label below names what the glyph shows.
+        weather_icon_decorative_fn(move || w.with(|w| Glyph::of(w.family, w.is_day)), 104.0),
         label(move || w.with(|w| settings::temp(w.temp)))
             .font(Font::System(80.0))
             .color(TEXT)
@@ -146,6 +148,17 @@ fn hero(place: &City, w: Memo<Weather>) -> impl Piece + use<> {
         })
         .font(Font::Headline)
         .color(TEXT)
+        .a11y(move |a| {
+            a.label(move || {
+                w.with(|w| {
+                    res::str::weather_hilo_spoken(res::str::WeatherHiloSpoken {
+                        high: settings::temp_value(w.high),
+                        low: settings::temp_value(w.low),
+                    })
+                    .format()
+                })
+            })
+        })
         .id(day::id!(hero_hilo)),
     ))
     .spacing(6.0)
@@ -154,7 +167,10 @@ fn hero(place: &City, w: Memo<Weather>) -> impl Piece + use<> {
 }
 
 fn section_header(text: LocalizedText) -> impl Piece {
-    label(text).font(Font::Caption).color(TEXT2)
+    label(text)
+        .font(Font::Caption)
+        .color(TEXT2)
+        .a11y(|a| a.role(Role::Heading(2)))
 }
 
 fn hourly_strip(w: Memo<Weather>) -> impl Piece {
@@ -229,10 +245,28 @@ fn ten_day(w: Memo<Weather>) -> impl Piece {
                     })
                 })
                 .font(Font::Caption)
-                .color(PRECIP),
+                .color(PRECIP)
+                .a11y(move |a| {
+                    a.label(move || {
+                        slot.with(|(_, d)| {
+                            if d.precip > 0 {
+                                res::str::weather_precip_chance(d.precip).format()
+                            } else {
+                                String::new()
+                            }
+                        })
+                    })
+                }),
                 label(move || slot.with(|(_, d)| settings::temp(d.low)))
                     .font(Font::Body)
                     .color(TEXT2)
+                    .a11y(move |a| {
+                        a.label(move || {
+                            slot.with(|(_, d)| {
+                                res::str::weather_low_temp(settings::temp_value(d.low)).format()
+                            })
+                        })
+                    })
                     .grid_align(Alignment::Trailing),
                 range_bar(move || {
                     slot.with(|(_, d)| {
@@ -249,6 +283,13 @@ fn ten_day(w: Memo<Weather>) -> impl Piece {
                 label(move || slot.with(|(_, d)| settings::temp(d.high)))
                     .font(Font::Body)
                     .color(TEXT)
+                    .a11y(move |a| {
+                        a.label(move || {
+                            slot.with(|(_, d)| {
+                                res::str::weather_high_temp(settings::temp_value(d.high)).format()
+                            })
+                        })
+                    })
                     .grid_align(Alignment::Trailing),
             ))
         },
@@ -293,6 +334,8 @@ fn range_bar(values: impl Fn() -> (f64, f64, f64, f64) + 'static) -> impl Piece 
                 .at(x0, y, w, h),
         ]
     })
+    // The low and high labels beside the bar already say the range.
+    .a11y(|a| a.decorative())
     .height(22.0)
     .grow(Dimension::Width)
 }
